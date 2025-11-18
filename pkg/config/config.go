@@ -22,14 +22,20 @@ type Config struct {
 	WorkingDirectory string
 	// DocumentDirectory is the directory where documents will be saved. It will always be an absolute path.
 	DocumentDirectory string
-	// Model is the Ollama model to use. Must be pulled before using.
+	// Model is the model to use. For Ollama, use model names like "granite4:3b-h". For OpenAI-compatible, use model names like "deepseek-coder-33b-instruct".
 	Model string
 	// Prompt is the initial prompt to send to the agent.
 	Prompt string
 	// Timeout is the maximum duration the agent will run before being cancelled.
 	Timeout time.Duration
-	// OllamaURL is the URL of the Ollama server.
+	// Backend specifies which backend to use: "ollama" or "openai"
+	Backend string
+	// OllamaURL is the URL of the Ollama server (used when Backend is "ollama").
 	OllamaURL *url.URL
+	// OpenAIURL is the base URL for OpenAI-compatible API (used when Backend is "openai").
+	OpenAIURL string
+	// OpenAIAPIKey is the API key for OpenAI-compatible API (usually not needed for local llama.cpp).
+	OpenAIAPIKey string
 	// InsecureSkipVerify disables TLS certificate verification.
 	InsecureSkipVerify bool
 }
@@ -47,7 +53,7 @@ func setupFlags() error {
 		"./documents",
 		"Directory where documents will be saved (defaults to ./documents)",
 	)
-	pflag.StringP("model", "m", "granite4:3b-h", "Ollama model to use")
+	pflag.StringP("model", "m", "granite4:3b-h", "Model to use (depends on backend)")
 	pflag.StringP("prompt", "p", "", "Initial prompt to send to the agent")
 	pflag.DurationP(
 		"timeout",
@@ -55,16 +61,37 @@ func setupFlags() error {
 		5*time.Minute,
 		"Maximum duration the agent will run before being cancelled",
 	)
+	pflag.StringP(
+		"backend",
+		"b",
+		"ollama",
+		"Backend to use: 'ollama' or 'openai'",
+	)
 	pflag.String(
 		"ollama-host",
 		"http://localhost:11434",
-		"Ollama server URL",
+		"Ollama server URL (used when backend is 'ollama')",
+	)
+	pflag.String(
+		"openai-url",
+		"http://localhost:8080/v1",
+		"OpenAI-compatible API base URL (used when backend is 'openai')",
+	)
+	pflag.String(
+		"openai-api-key",
+		"",
+		"OpenAI API key (usually not needed for local servers)",
 	)
 	pflag.BoolP(
 		"insecure-skip-verify",
 		"k",
 		false,
-		"Disable TLS certificate verification for the Ollama client",
+		"Disable TLS certificate verification",
+	)
+	pflag.Bool(
+		"list-models",
+		false,
+		"List available models and exit (only works with OpenAI backend)",
 	)
 
 	pflag.Parse()
@@ -77,8 +104,12 @@ func setupFlags() error {
 	viper.SetDefault("document-directory", "./documents")
 	viper.SetDefault("model", "granite4:3b-h")
 	viper.SetDefault("timeout", 5*time.Minute)
+	viper.SetDefault("backend", "ollama")
 	viper.SetDefault("ollama-host", "http://localhost:11434")
+	viper.SetDefault("openai-url", "http://localhost:8080/v1")
+	viper.SetDefault("openai-api-key", "")
 	viper.SetDefault("insecure-skip-verify", false)
+	viper.SetDefault("list-models", false)
 
 	return nil
 }
@@ -128,7 +159,8 @@ func Load() (*Config, error) {
 	}
 
 	prompt := viper.GetString("prompt")
-	if prompt == "" {
+	// Skip prompt validation if we're just listing models
+	if prompt == "" && !viper.GetBool("list-models") {
 		return nil, errors.New("prompt is required (use --prompt or -p flag)")
 	}
 
@@ -137,15 +169,29 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("failed to parse Ollama URL: %w", err)
 	}
 
-	return &Config{
+	cfg := &Config{
 		WorkingDirectory:   workingDir,
 		DocumentDirectory:  viper.GetString("document-directory"),
 		Model:              viper.GetString("model"),
 		Prompt:             prompt,
 		Timeout:            viper.GetDuration("timeout"),
+		Backend:            viper.GetString("backend"),
 		OllamaURL:          ollamaURL,
+		OpenAIURL:          viper.GetString("openai-url"),
+		OpenAIAPIKey:       viper.GetString("openai-api-key"),
 		InsecureSkipVerify: viper.GetBool("insecure-skip-verify"),
-	}, nil
+	}
+
+	// Resolve model name for OpenAI backend (supports substring matching)
+	if cfg.Backend == "openai" {
+		resolvedModel, err := ResolveModel(cfg.OpenAIURL, cfg.Model, cfg.GetHTTPClient())
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve model '%s': %w", cfg.Model, err)
+		}
+		cfg.Model = resolvedModel
+	}
+
+	return cfg, nil
 }
 
 // contextKey is a private type for context keys to avoid collisions.
@@ -172,15 +218,22 @@ func FromContext(ctx context.Context) *Config {
 // String returns a string representation of the Config.
 func (c *Config) String() string {
 	return fmt.Sprintf(
-		"model=%q workingDirectory=%q documentDirectory=%q prompt=%q ollamaURL=%q timeout=%v insecureSkipVerify=%v",
+		"backend=%q model=%q workingDirectory=%q documentDirectory=%q prompt=%q ollamaURL=%q openaiURL=%q timeout=%v insecureSkipVerify=%v",
+		c.Backend,
 		c.Model,
 		c.WorkingDirectory,
 		c.DocumentDirectory,
 		c.Prompt,
 		c.OllamaURL.String(),
+		c.OpenAIURL,
 		c.Timeout,
 		c.InsecureSkipVerify,
 	)
+}
+
+// HasListModelsFlag returns true if the --list-models flag was set
+func (c *Config) HasListModelsFlag() bool {
+	return viper.GetBool("list-models")
 }
 
 // GetHTTPClient returns an HTTP client configured based on the Config settings.
