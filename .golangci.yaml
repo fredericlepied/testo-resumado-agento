@@ -1,0 +1,27 @@
+version: "2"
+linters:
+  default: all
+  enable:
+    - wsl_v5
+  disable:
+    - depguard
+    - err113
+    - exhaustruct
+    - gochecknoglobals
+    - mnd
+    - varnamelen
+    - wsl
+  settings:
+    staticcheck:
+        checks:
+          - all
+          # Incorrect or missing package comment.
+          # https://staticcheck.dev/docs/checks/#ST1000
+          - -ST1000
+formatters:
+  enable:
+    - gci
+    - gofmt
+    - gofumpt
+    - goimports
+    - golines
